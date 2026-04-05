@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+*.egg
+dist/
+build/
+.venv/
+venv/
+*.whl
+
+# 환경/시크릿
+.env
+*.key
+credentials.json
+.kaggle/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# 데이터/모델 (대용량 바이너리)
+data/
+model/
+*.pkl
+*.h5
+*.csv
+
+# 문서/내부
+docs/
+.harness/
+
+# Claude
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# pytest
+.pytest_cache/
+htmlcov/
+.coverage
+
+# Jupyter
+.ipynb_checkpoints/

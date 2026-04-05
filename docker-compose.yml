@@ -1,0 +1,41 @@
+version: "3.8"
+
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: scoring
+      POSTGRES_USER: scoring
+      POSTGRES_PASSWORD: scoring
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scoring -d scoring"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://scoring:scoring@db:5432/scoring
+      API_HOST: "0.0.0.0"
+      API_PORT: "8000"
+      API_KEYS: "test-api-key-1,test-api-key-2"
+      KAGGLE_USERNAME: "여기에_kaggle_아이디"
+      KAGGLE_KEY: "여기에_api_key"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - model_data:/app/model
+      - snapshot_data:/app/data/snapshots
+
+volumes:
+  pgdata:
+  model_data:
+  snapshot_data:
