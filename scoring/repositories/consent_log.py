@@ -143,6 +143,30 @@ def check_consent_valid(
     return True
 
 
+def check_consents_bulk(
+    db: Session,
+    customer_ids: List[str],
+    consent_types: List[str],
+) -> dict:
+    """
+    복수 고객의 동의 상태를 벌크 조회한다.
+
+    Args:
+        customer_ids: 고객 ID 목록
+        consent_types: 동의 유형 목록
+
+    Returns:
+        {customer_id: {consent_type: bool}} 형태의 dict
+    """
+    result = {cid: {ct: False for ct in consent_types} for cid in customer_ids}
+
+    for cid in customer_ids:
+        for ct in consent_types:
+            result[cid][ct] = check_consent_valid(db, cid, ct)
+
+    return result
+
+
 def get_consent_history(
     db: Session,
     customer_id: str = None,

@@ -54,9 +54,18 @@ def get_session_factory(engine=None):
 
 
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI 의존성 주입용 DB 세션 제너레이터."""
-    session_factory = get_session_factory()
-    db = session_factory()
+    """FastAPI 의존성 주입용 DB 세션 제너레이터.
+
+    DB 연결 실패 시 ServiceUnavailableError를 발생시킨다.
+    """
+    try:
+        session_factory = get_session_factory()
+        db = session_factory()
+    except Exception as e:
+        logger.error("DB session creation failed: %s", e)
+        from scoring.api.exceptions import ServiceUnavailableError
+        raise ServiceUnavailableError("DB connection unavailable")
+
     try:
         yield db
     finally:

@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scoring.config import DERIVED_FEATURES, FEATURE_COLUMNS
+from tests.helpers import setup_customer_consent, setup_customer_consent_with_features
 
 
 @pytest.fixture(scope="module")
@@ -40,15 +41,8 @@ def client():
     df = load_data(csv_path)
     df_processed = preprocess(df, is_train=True)
     model, metrics = train(df_processed)
-    save_model(model, model_path)
-    save_metadata(metrics, metadata_path)
-
-    # metadata에 version 추가
-    with open(metadata_path, "r") as f:
-        meta = json.load(f)
-    meta["version"] = "v1"
-    with open(metadata_path, "w") as f:
-        json.dump(meta, f)
+    model_hash = save_model(model, model_path)
+    save_metadata(metrics, metadata_path, version="v1", model_hash=model_hash)
 
     # config 경로를 임시 경로로 오버라이드
     import scoring.config as config
@@ -91,63 +85,20 @@ def auth_headers():
     return {"X-API-Key": "test-api-key-1"}
 
 
-def _setup_customer_consent(client, auth_headers, customer_id):
-    """헬퍼: 고객 등록 + 필수 동의 등록."""
-    now = datetime.now(timezone.utc)
-    # 고객 등록 (이미 존재하면 409 무시)
-    client.post("/customers", json={
-        "customer_id": customer_id,
-        "age": 35,
-        "income": 50000.0,
-        "employment_years": 5,
-        "loan_amount": 10000.0,
-        "loan_term": 36,
-        "credit_history_length": 10,
-        "late_payment_count": 0,
-    }, headers=auth_headers)
-    # 필수 동의 등록
-    for consent_type in ["credit_inquiry", "personal_info_collection"]:
-        client.post(f"/customers/{customer_id}/consent", json={
-            "consent_type": consent_type,
-            "consented": True,
-            "consented_at": now.isoformat(),
-            "expires_at": (now + timedelta(days=365)).isoformat(),
-            "channel": "mobile_app",
-            "consent_version": "v1.0",
-        }, headers=auth_headers)
-
-
-def _setup_customer_consent_with_features(client, auth_headers, customer_id, features):
-    """헬퍼: 피처 데이터 포함하여 고객 등록 + 필수 동의 등록."""
-    now = datetime.now(timezone.utc)
-    body = {"customer_id": customer_id}
-    body.update(features)
-    client.post("/customers", json=body, headers=auth_headers)
-    for consent_type in ["credit_inquiry", "personal_info_collection"]:
-        client.post(f"/customers/{customer_id}/consent", json={
-            "consent_type": consent_type,
-            "consented": True,
-            "consented_at": now.isoformat(),
-            "expires_at": (now + timedelta(days=365)).isoformat(),
-            "channel": "mobile_app",
-            "consent_version": "v1.0",
-        }, headers=auth_headers)
-
-
 @pytest.fixture(scope="module")
 def _customer_setup(client):
     """모듈 레벨에서 기본 테스트 고객과 동의를 등록한다."""
     headers = {"X-API-Key": "test-api-key-1"}
-    _setup_customer_consent(client, headers, "C_API_TEST")
-    _setup_customer_consent(client, headers, "C_API_BOUND")
+    setup_customer_consent(client, headers, "C_API_TEST")
+    setup_customer_consent(client, headers, "C_API_BOUND")
     # E2E 저위험 프로필
-    _setup_customer_consent_with_features(client, headers, "C_API_E2E_LOW", {
+    setup_customer_consent_with_features(client, headers, "C_API_E2E_LOW", {
         "age": 45, "income": 80000.0, "employment_years": 15,
         "loan_amount": 5000.0, "loan_term": 12,
         "credit_history_length": 20, "late_payment_count": 0,
     })
     # E2E 고위험 프로필
-    _setup_customer_consent_with_features(client, headers, "C_API_E2E_HIGH", {
+    setup_customer_consent_with_features(client, headers, "C_API_E2E_HIGH", {
         "age": 22, "income": 15000.0, "employment_years": 0,
         "loan_amount": 50000.0, "loan_term": 60,
         "credit_history_length": 1, "late_payment_count": 5,
@@ -186,6 +137,37 @@ class TestPredictEndpoint:
         for feat in expected_features:
             assert feat in contributions
 
+    def test_response_has_reason_codes(self, client, valid_request, auth_headers):
+        """응답에 reason_codes 포함 (신용정보법 제36조의2)"""
+        response = client.post("/predict", json=valid_request, headers=auth_headers)
+        data = response.json()
+        assert "reason_codes" in data
+        assert len(data["reason_codes"]) > 0
+        # 각 reason code에 필수 필드 확인
+        for rc in data["reason_codes"]:
+            assert "feature" in rc
+            assert "direction" in rc
+            assert rc["direction"] in ("increase", "decrease")
+            assert "description" in rc
+            assert "contribution" in rc
+
+    def test_response_has_credit_info_weights(self, client, valid_request, auth_headers):
+        """응답에 credit_info_weights 포함 (종류별 반영 비중)"""
+        response = client.post("/predict", json=valid_request, headers=auth_headers)
+        data = response.json()
+        assert "credit_info_weights" in data
+        weights = data["credit_info_weights"]
+        # 비중 합계가 약 1.0
+        total = sum(weights.values())
+        assert abs(total - 1.0) < 0.01
+
+    def test_response_has_used_credit_info(self, client, valid_request, auth_headers):
+        """응답에 used_credit_info 포함"""
+        response = client.post("/predict", json=valid_request, headers=auth_headers)
+        data = response.json()
+        assert "used_credit_info" in data
+        assert len(data["used_credit_info"]) > 0
+
     def test_consecutive_requests(self, client, valid_request, auth_headers):
         """서버 재시작 없이 연속 요청 처리 가능"""
         for _ in range(5):
@@ -208,6 +190,38 @@ class TestInputValidation:
         incomplete = {}
         response = client.post("/predict", json=incomplete, headers=auth_headers)
         assert response.status_code == 422
+
+    def test_invalid_age_422(self, client, auth_headers):
+        """age=200 시 422"""
+        response = client.post("/customers", json={
+            "customer_id": "C_INVALID_AGE",
+            "age": 200,
+        }, headers=auth_headers)
+        assert response.status_code == 422
+
+    def test_negative_income_422(self, client, auth_headers):
+        """income=-1000 시 422"""
+        response = client.post("/customers", json={
+            "customer_id": "C_NEG_INCOME",
+            "income": -1000,
+        }, headers=auth_headers)
+        assert response.status_code == 422
+
+    def test_zero_income_422(self, client, auth_headers):
+        """income=0 시 422 (min_exclusive=0)"""
+        response = client.post("/customers", json={
+            "customer_id": "C_ZERO_INCOME",
+            "income": 0,
+        }, headers=auth_headers)
+        assert response.status_code == 422
+
+    def test_boundary_age_valid(self, client, auth_headers):
+        """age=18은 유효"""
+        response = client.post("/customers", json={
+            "customer_id": "C_AGE_18",
+            "age": 18,
+        }, headers=auth_headers)
+        assert response.status_code in (201, 409)  # 이미 존재할 수 있음
 
 
 @pytest.mark.usefixtures("_customer_setup")

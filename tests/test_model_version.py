@@ -80,6 +80,7 @@ class TestModelVersionService:
             df=df,
             data_source="test",
             clip_bounds={"age": {"q1": 18, "q99": 70}},
+            strict=False,
         )
 
         assert version == "v1"
@@ -110,8 +111,8 @@ class TestModelVersionService:
             "feature_importance": {}, "data_count": 200, "features": ["age"],
         }
 
-        v1 = register_trained_model(db_session, mock_model, metrics1)
-        v2 = register_trained_model(db_session, mock_model, metrics2)
+        v1 = register_trained_model(db_session, mock_model, metrics1, strict=False)
+        v2 = register_trained_model(db_session, mock_model, metrics2, strict=False)
 
         assert v1 == "v1"
         assert v2 == "v2"
@@ -139,8 +140,8 @@ class TestModelVersionService:
             "feature_importance": {}, "data_count": 100, "features": ["age"],
         }
 
-        register_trained_model(db_session, mock_model, metrics, clip_bounds=clip_v1)
-        register_trained_model(db_session, mock_model, metrics, clip_bounds=clip_v2)
+        register_trained_model(db_session, mock_model, metrics, clip_bounds=clip_v1, strict=False)
+        register_trained_model(db_session, mock_model, metrics, clip_bounds=clip_v2, strict=False)
 
         # v1으로 롤백
         success, msg = activate_model_version(db_session, "v1")

@@ -169,8 +169,8 @@ class TestRollbackClipBounds:
         }
 
         mock = _MockModel()
-        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v1)
-        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v2)
+        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v1, strict=False)
+        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v2, strict=False)
 
         # 현재 v2 활성 상태 -> v1으로 롤백
         success, msg = activate_model_version(db_session, "v1")
@@ -208,8 +208,8 @@ class TestRollbackClipBounds:
         }
 
         mock = _MockModel()
-        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v1)
-        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v2)
+        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v1, strict=False)
+        register_trained_model(db_session, mock, metrics, clip_bounds=clip_v2, strict=False)
 
         # v1으로 롤백 후 다시 v2로
         activate_model_version(db_session, "v1")
@@ -316,8 +316,8 @@ class TestAPIKeyMasking:
     """API Key가 마스킹되어 prediction_logs에 저장되어야 한다."""
 
     def test_masking_logic_in_app(self):
-        """app.py에서 API Key가 마스킹되어 저장되는지 확인."""
-        source_path = Path(__file__).parent.parent / "scoring" / "api" / "app.py"
+        """라우트 모듈에서 API Key가 마스킹되어 저장되는지 확인."""
+        source_path = Path(__file__).parent.parent / "scoring" / "api" / "routes" / "predict.py"
         source = source_path.read_text()
         # masked_key 변수가 존재해야 한다
         assert "masked_key" in source, "API Key 마스킹 로직 누락"
@@ -464,9 +464,11 @@ class TestDockerCompose:
         path = Path(__file__).parent.parent / "docker-compose.yml"
         with open(path) as f:
             compose = yaml.safe_load(f)
-        api_env = compose["services"]["api"]["environment"]
-        assert "DATABASE_URL" in api_env
-        assert "API_KEYS" in api_env
+        api_svc = compose["services"]["api"]
+        # env_file 방식으로 전환됨 - 환경 변수는 .env에서 로드
+        assert "env_file" in api_svc, "env_file 설정 누락"
+        api_env = api_svc.get("environment", {})
+        assert "API_HOST" in api_env
 
     def test_data_volume_persistence(self):
         import yaml

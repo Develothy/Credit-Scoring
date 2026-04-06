@@ -25,6 +25,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, relationship
@@ -255,6 +256,42 @@ class CustomerHistory(Base):
     __table_args__ = (
         Index("idx_customer_histories_customer_id", "customer_id"),
         Index("idx_customer_histories_created_at", "created_at"),
+    )
+
+
+class OutcomeLog(Base):
+    """백테스팅 실적 기록 테이블.
+
+    1 prediction -> 최대 3 outcome rows (3m, 6m, 12m).
+    관측 기간 추가 시 DDL 변경 불필요 (행 기반 설계).
+    """
+    __tablename__ = "outcome_logs"
+
+    id = Column(_BigIntPK, primary_key=True, autoincrement=True)
+    prediction_log_id = Column(BigInteger, ForeignKey("prediction_logs.id"), nullable=True)
+    customer_id = Column(String(50), nullable=False)
+    model_version = Column(String(50), nullable=False)
+    predicted_pd = Column(Float, nullable=False)
+    predicted_grade = Column(String(20), nullable=False)
+    actual_default = Column(Boolean, nullable=False)
+    prediction_date = Column(DateTime(timezone=True), nullable=False)
+    observation_date = Column(DateTime(timezone=True), nullable=False)
+    observation_period = Column(String(10), nullable=False)  # '3m', '6m', '12m'
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "prediction_log_id", "observation_period",
+            name="uq_outcome_prediction_period",
+        ),
+        Index("idx_outcome_logs_customer_id", "customer_id"),
+        Index("idx_outcome_logs_model_version", "model_version"),
+        Index("idx_outcome_logs_observation_period", "observation_period"),
+        Index("idx_outcome_logs_created_at", "created_at"),
     )
 
 

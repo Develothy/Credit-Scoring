@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.helpers import setup_customer_consent
+
 
 @pytest.fixture(scope="module")
 def client():
@@ -39,18 +41,8 @@ def client():
     df = load_data(csv_path)
     df_processed = preprocess(df, is_train=True)
     model, metrics = train(df_processed)
-    # Add version to metadata
-    metrics_with_version = metrics.copy()
-    save_model(model, model_path)
-    save_metadata(metrics, metadata_path)
-
-    # Add version to saved metadata
-    import json
-    with open(metadata_path, "r") as f:
-        meta = json.load(f)
-    meta["version"] = "v1"
-    with open(metadata_path, "w") as f:
-        json.dump(meta, f)
+    model_hash = save_model(model, model_path)
+    save_metadata(metrics, metadata_path, version="v1", model_hash=model_hash)
 
     # config 경로를 임시 경로로 오버라이드
     import scoring.config as config
@@ -99,36 +91,12 @@ def auth_headers():
     return {"X-API-Key": "test-api-key-1"}
 
 
-def _setup_customer_consent(client, auth_headers, customer_id):
-    """헬퍼: 고객 등록 + 필수 동의 등록."""
-    now = datetime.now(timezone.utc)
-    client.post("/customers", json={
-        "customer_id": customer_id,
-        "age": 35,
-        "income": 50000.0,
-        "employment_years": 5,
-        "loan_amount": 10000.0,
-        "loan_term": 36,
-        "credit_history_length": 10,
-        "late_payment_count": 0,
-    }, headers=auth_headers)
-    for consent_type in ["credit_inquiry", "personal_info_collection"]:
-        client.post(f"/customers/{customer_id}/consent", json={
-            "consent_type": consent_type,
-            "consented": True,
-            "consented_at": now.isoformat(),
-            "expires_at": (now + timedelta(days=365)).isoformat(),
-            "channel": "mobile_app",
-            "consent_version": "v1.0",
-        }, headers=auth_headers)
-
-
 @pytest.fixture(scope="module")
 def _customer_setup(client):
     """모듈 레벨에서 기본 테스트 고객과 동의를 등록한다."""
     headers = {"X-API-Key": "test-api-key-1"}
-    _setup_customer_consent(client, headers, "C_INTEG_TEST")
-    _setup_customer_consent(client, headers, "AUDIT_TEST_001")
+    setup_customer_consent(client, headers, "C_INTEG_TEST")
+    setup_customer_consent(client, headers, "AUDIT_TEST_001")
 
 
 @pytest.mark.usefixtures("_customer_setup")

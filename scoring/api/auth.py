@@ -3,8 +3,11 @@ API Key 인증 미들웨어
 
 ISMS-P 2.5.1(사용자 인증) 최소 요건을 충족하기 위해
 HTTP 헤더 X-API-Key 기반 인증을 구현한다.
+
+API Key 비교 시 hmac.compare_digest()를 사용하여 timing attack을 방지한다.
 """
 
+import hmac
 import logging
 
 from fastapi import HTTPException, Security
@@ -31,11 +34,13 @@ async def verify_api_key(api_key: str = Security(api_key_header)) -> str:
         HTTPException: 유효하지 않은 API Key인 경우 401
     """
     if api_key is None:
-        logger.warning("API Key가 제공되지 않았습니다")
+        logger.warning("API Key not provided")
         raise HTTPException(status_code=401, detail="API Key가 필요합니다")
 
-    if api_key not in API_KEYS:
-        logger.warning("유효하지 않은 API Key: %s...", api_key[:8] if len(api_key) > 8 else api_key)
-        raise HTTPException(status_code=401, detail="Invalid API Key")
+    # timing-safe comparison to prevent timing attacks
+    for valid_key in API_KEYS:
+        if hmac.compare_digest(api_key, valid_key):
+            return api_key
 
-    return api_key
+    logger.warning("Invalid API Key: %s...", api_key[:8] if len(api_key) > 8 else api_key)
+    raise HTTPException(status_code=401, detail="Invalid API Key")

@@ -3,6 +3,11 @@
 
 버전 부여, 활성 모델 전환(롤백), 모델 파일 관리 등
 비즈니스 로직을 담당한다.
+
+모델 배포 게이트:
+- ModelValidator를 호출하여 품질 기준을 검증한다.
+- 기준 미달 모델은 status="failed"로 등록하되 활성화하지 않는다.
+- force=True 옵션으로 강제 배포 가능 (감사 로그 기록).
 """
 
 import json
@@ -15,17 +20,27 @@ from typing import Any, Dict, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+import scoring.config as _config
 from scoring.config import (
     LGBM_PARAMS,
-    METADATA_PATH,
-    MODEL_DIR,
-    MODEL_PATH,
-    MODEL_VERSIONS_DIR,
 )
+from scoring.ml.validator import ModelValidator, ValidationResult
 from scoring.repositories import model_registry as registry_repo
 from scoring.repositories import snapshot as snapshot_repo
 
 logger = logging.getLogger(__name__)
+
+# 모듈 레벨 validator 인스턴스
+_validator = ModelValidator()
+
+
+class ModelQualityError(Exception):
+    """모델 품질 기준 미달 시 발생하는 예외."""
+
+    def __init__(self, validation_result: ValidationResult):
+        self.validation_result = validation_result
+        errors_str = "; ".join(validation_result.errors)
+        super().__init__(f"Model quality gate failed: {errors_str}")
 
 
 def register_trained_model(
@@ -35,15 +50,18 @@ def register_trained_model(
     df: "pd.DataFrame" = None,
     data_source: str = "synthetic",
     clip_bounds: dict = None,
+    force: bool = False,
+    strict: bool = True,
 ) -> str:
     """
     학습 완료된 모델을 등록한다.
 
-    1. 자동 버전 부여
-    2. 모델 파일 저장 (model/versions/{version}/)
-    3. 메타데이터 JSON + DB 저장
-    4. 데이터 스냅샷 생성/연결
-    5. 활성화
+    1. 모델 검증 (validator)
+    2. 자동 버전 부여
+    3. 모델 파일 저장 (model/versions/{version}/)
+    4. 메타데이터 JSON + DB 저장
+    5. 데이터 스냅샷 생성/연결
+    6. 검증 통과 시 활성화, 실패 시 status="failed"
 
     Args:
         db: DB 세션
@@ -52,17 +70,30 @@ def register_trained_model(
         df: 학습 데이터 (스냅샷용, 옵션)
         data_source: 데이터 출처
         clip_bounds: 전처리 클리핑 범위
+        force: True이면 품질 미달이어도 배포 (감사 로그 기록)
+        strict: True이면 프로덕션 기준, False이면 PoC 모드
 
     Returns:
         부여된 버전 문자열 (예: "v1")
+
+    Raises:
+        ModelQualityError: 품질 기준 미달이고 force=False인 경우
     """
     import pandas as pd
+
+    # Step 0: 모델 검증
+    validation_result = _validator.validate_model(
+        metrics=metrics,
+        data_count=metrics.get("data_count"),
+        default_count=metrics.get("default_count"),
+        strict=strict,
+    )
 
     version = registry_repo.get_next_version(db)
     trained_at = datetime.now(timezone.utc)
 
     # 버전 디렉토리 생성 및 모델 파일 저장
-    version_dir = MODEL_VERSIONS_DIR / version
+    version_dir = _config.MODEL_VERSIONS_DIR / version
     version_dir.mkdir(parents=True, exist_ok=True)
 
     model_file_path = version_dir / "model.pkl"
@@ -76,6 +107,9 @@ def register_trained_model(
     with open(model_file_path, "wb") as f:
         pickle.dump(pipeline, f)
 
+    # 모델 파일 해시 계산
+    model_hash = _compute_file_hash(model_file_path)
+
     # 메타데이터 JSON 저장
     metadata = {
         "version": version,
@@ -86,9 +120,15 @@ def register_trained_model(
         "features": metrics.get("features", []),
         "metrics": {
             k: v for k, v in metrics.items()
-            if k not in ("feature_importance", "data_count", "features")
+            if k not in ("feature_importance", "data_count", "features", "default_count")
         },
         "feature_importance": metrics.get("feature_importance", {}),
+        "model_hash": model_hash,
+        "validation_result": {
+            "passed": validation_result.passed,
+            "errors": validation_result.errors,
+            "warnings": validation_result.warnings,
+        },
     }
     with open(metadata_file_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, ensure_ascii=False, indent=2)
@@ -107,10 +147,22 @@ def register_trained_model(
         )
         snapshot_id = snapshot.id
 
+    # 검증 결과에 따라 status 결정
+    if validation_result.passed:
+        status = "trained"
+    elif force:
+        status = "trained"
+        logger.warning(
+            "FORCED DEPLOYMENT: Model %s failed validation but force=True. "
+            "Errors: %s", version, validation_result.errors
+        )
+    else:
+        status = "failed"
+
     # DB에 모델 등록
     model_metrics = {
         k: v for k, v in metrics.items()
-        if k not in ("feature_importance", "data_count", "features")
+        if k not in ("feature_importance", "data_count", "features", "default_count")
     }
 
     registry_repo.register_model(
@@ -128,6 +180,14 @@ def register_trained_model(
         trained_at=trained_at,
     )
 
+    if status == "failed":
+        # 검증 실패: status를 failed로 변경하고 활성화하지 않음
+        model_record = registry_repo.get_model_by_version(db, version)
+        if model_record:
+            model_record.status = "failed"
+        db.commit()
+        raise ModelQualityError(validation_result)
+
     # 활성화
     registry_repo.activate_model(db, version)
     db.commit()
@@ -135,7 +195,7 @@ def register_trained_model(
     # 서빙 모델 복사
     _copy_to_serving(version_dir)
 
-    logger.info("모델 등록 및 활성화 완료: %s", version)
+    logger.info("Model registered and activated: %s", version)
     return version
 
 
@@ -145,44 +205,27 @@ def activate_model_version(
 ) -> Tuple[bool, str]:
     """
     특정 버전의 모델을 서빙 모델로 전환(롤백)한다.
-
-    원자적 수행 단계:
-    1. DB에서 is_active 플래그 전환
-    2. 해당 버전의 모델 파일 로드
-    3. clip_bounds 재로드
-    4. Preprocessor 재설정
-    5. 서빙 모델 복사
-
-    Args:
-        db: DB 세션
-        version: 활성화할 버전
-
-    Returns:
-        (성공 여부, 메시지) 튜플
     """
     from scoring.ml.preprocessor import set_clip_bounds
 
     model_record = registry_repo.get_model_by_version(db, version)
     if not model_record:
-        return False, f"모델 버전 '{version}'를 찾을 수 없습니다"
+        return False, f"Model version '{version}' not found"
 
-    version_dir = MODEL_VERSIONS_DIR / version
+    version_dir = _config.MODEL_VERSIONS_DIR / version
     model_file = version_dir / "model.pkl"
 
     if not model_file.exists():
-        return False, f"모델 파일을 찾을 수 없습니다: {model_file}"
+        return False, f"Model file not found: {model_file}"
 
-    # 롤백 시 복원할 이전 clip_bounds 백업
     from scoring.ml.preprocessor import get_clip_bounds
     prev_clip_bounds = get_clip_bounds()
 
     try:
-        # 1. DB 활성화
         activated = registry_repo.activate_model(db, version)
         if not activated:
-            return False, f"모델 활성화 실패: {version}"
+            return False, f"Model activation failed: {version}"
 
-        # 2-3. 모델 파일 로드 및 clip_bounds 추출
         with open(model_file, "rb") as f:
             pipeline = pickle.load(f)
 
@@ -191,45 +234,50 @@ def activate_model_version(
         else:
             clip_bounds = model_record.clip_bounds
 
-        # 4. Preprocessor에 clip_bounds 재설정
         set_clip_bounds(clip_bounds)
 
-        # 5. 서빙 모델 복사 (파일 복사 실패 시 DB 롤백 보장)
         try:
             _copy_to_serving(version_dir)
         except Exception as copy_err:
             db.rollback()
             set_clip_bounds(prev_clip_bounds)
-            logger.error("서빙 모델 복사 실패로 롤백: %s", copy_err)
-            return False, f"서빙 모델 복사 실패: {str(copy_err)}"
+            logger.error("Serving model copy failed, rolling back: %s", copy_err)
+            return False, f"Serving model copy failed: {str(copy_err)}"
 
         db.commit()
-        logger.info("모델 활성화 완료: %s (clip_bounds %s)", version, "재로드됨" if clip_bounds else "없음")
-        return True, f"모델 '{version}' 활성화 성공"
+        logger.info("Model activated: %s (clip_bounds %s)",
+                     version, "reloaded" if clip_bounds else "none")
+        return True, f"Model '{version}' activated"
 
     except Exception as e:
         db.rollback()
         set_clip_bounds(prev_clip_bounds)
-        logger.error("모델 활성화 중 오류: %s", e, exc_info=True)
-        return False, f"모델 활성화 중 오류: {str(e)}"
+        logger.error("Model activation error: %s", e, exc_info=True)
+        return False, f"Model activation error: {str(e)}"
 
 
 def _copy_to_serving(version_dir: Path) -> None:
     """버전 디렉토리의 모델 파일을 서빙 경로로 복사한다."""
     try:
-        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        _config.MODEL_DIR.mkdir(parents=True, exist_ok=True)
         src_model = version_dir / "model.pkl"
         src_metadata = version_dir / "model_metadata.json"
 
         if src_model.exists():
-            shutil.copy2(src_model, MODEL_PATH)
+            shutil.copy2(src_model, _config.MODEL_PATH)
         if src_metadata.exists():
-            shutil.copy2(src_metadata, METADATA_PATH)
+            shutil.copy2(src_metadata, _config.METADATA_PATH)
 
-        logger.info("서빙 모델 복사 완료: %s -> %s", version_dir, MODEL_DIR)
+        logger.info("Serving model copied: %s -> %s", version_dir, _config.MODEL_DIR)
     except Exception as e:
-        logger.error("서빙 모델 복사 실패: %s", e)
+        logger.error("Serving model copy failed: %s", e)
         raise
+
+
+def _compute_file_hash(path: Path) -> str:
+    """파일의 SHA-256 해시를 계산한다. (하위 호환 래퍼)"""
+    from scoring.utils import compute_file_hash
+    return compute_file_hash(path)
 
 
 def get_model_list(db: Session) -> list:

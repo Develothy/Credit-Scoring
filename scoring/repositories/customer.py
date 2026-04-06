@@ -129,6 +129,15 @@ def deactivate_customer(
     )
 
 
+def get_customers_bulk(db: Session, customer_ids: List[str]) -> List[Customer]:
+    """복수 customer_id로 고객을 벌크 조회한다."""
+    return (
+        db.query(Customer)
+        .filter(Customer.customer_id.in_(customer_ids))
+        .all()
+    )
+
+
 def get_customer_history(
     db: Session,
     customer_id: str,

@@ -360,7 +360,8 @@ class TestConsentConfig:
         from scoring.config import REQUIRED_CONSENT_TYPES_FOR_PREDICT
         assert "credit_inquiry" in REQUIRED_CONSENT_TYPES_FOR_PREDICT
         assert "personal_info_collection" in REQUIRED_CONSENT_TYPES_FOR_PREDICT
-        assert len(REQUIRED_CONSENT_TYPES_FOR_PREDICT) == 2
+        assert "automated_decision" in REQUIRED_CONSENT_TYPES_FOR_PREDICT
+        assert len(REQUIRED_CONSENT_TYPES_FOR_PREDICT) == 3
 
     def test_allowed_consent_types_5_kinds(self):
         from scoring.config import ALLOWED_CONSENT_TYPES

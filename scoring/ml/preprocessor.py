@@ -114,18 +114,29 @@ class Preprocessor:
         return result
 
 
-# ── 기본 인스턴스 (하위 호환) ──────────────────────────────────
-_default_preprocessor = Preprocessor()
+# ── 모듈 함수용 Preprocessor 관리 ────────────────────────────
+# DI 패턴에서는 ModelContainer에서 Preprocessor를 관리한다.
+# 모듈 함수는 하위 호환을 위해 유지하되, 전역 싱글톤 대신
+# 지연 초기화 방식을 사용한다.
+_lazy_preprocessor: Optional[Preprocessor] = None
+
+
+def _get_preprocessor() -> Preprocessor:
+    """모듈 함수용 Preprocessor를 지연 생성한다."""
+    global _lazy_preprocessor
+    if _lazy_preprocessor is None:
+        _lazy_preprocessor = Preprocessor()
+    return _lazy_preprocessor
 
 
 def get_clip_bounds() -> Optional[Dict[str, Dict[str, float]]]:
     """현재 저장된 클리핑 범위를 반환한다."""
-    return _default_preprocessor.get_clip_bounds()
+    return _get_preprocessor().get_clip_bounds()
 
 
 def set_clip_bounds(bounds: Optional[Dict[str, Dict[str, float]]]) -> None:
     """클리핑 범위를 설정한다 (Pipeline 로드 시 사용)."""
-    _default_preprocessor.set_clip_bounds(bounds)
+    _get_preprocessor().set_clip_bounds(bounds)
 
 
 def preprocess(df: pd.DataFrame, is_train: bool = True) -> pd.DataFrame:
@@ -142,7 +153,7 @@ def preprocess(df: pd.DataFrame, is_train: bool = True) -> pd.DataFrame:
     Returns:
         피처 엔지니어링 완료된 DataFrame
     """
-    return _default_preprocessor.preprocess(df, is_train=is_train)
+    return _get_preprocessor().preprocess(df, is_train=is_train)
 
 
 def _create_derived_features(df: pd.DataFrame) -> pd.DataFrame:

@@ -264,8 +264,9 @@ class TestPredictConsentVerification:
         """유효한 동의가 있는 고객의 예측이 200을 반환한다."""
         cid = "C_PRED_OK"
         _register_customer(client, auth_headers, cid)
-        _register_consent(client, auth_headers, cid, "credit_inquiry")
-        _register_consent(client, auth_headers, cid, "personal_info_collection")
+        from scoring.config import REQUIRED_CONSENT_TYPES_FOR_PREDICT
+        for ct in REQUIRED_CONSENT_TYPES_FOR_PREDICT:
+            _register_consent(client, auth_headers, cid, ct)
 
         req = {"customer_id": cid}
         resp = client.post("/predict", json=req, headers=auth_headers)
@@ -337,8 +338,9 @@ class TestPredictConsentVerification:
         """철회 후 재동의 시 예측이 200을 반환한다."""
         cid = "C_RECON"
         _register_customer(client, auth_headers, cid)
-        _register_consent(client, auth_headers, cid, "credit_inquiry")
-        _register_consent(client, auth_headers, cid, "personal_info_collection")
+        from scoring.config import REQUIRED_CONSENT_TYPES_FOR_PREDICT
+        for ct in REQUIRED_CONSENT_TYPES_FOR_PREDICT:
+            _register_consent(client, auth_headers, cid, ct)
 
         # 철회
         _register_consent(client, auth_headers, cid, "credit_inquiry", consented=False)
@@ -370,10 +372,21 @@ class TestPredictConsentVerification:
         req = valid_predict_request.copy()
         req["customer_id"] = "C_DB_DOWN"
 
-        with patch("scoring.api.app._get_db_session", return_value=None):
+        from scoring.api.dependencies import get_db
+        from scoring.api.exceptions import ServiceUnavailableError
+        from scoring.api.app import app
+
+        def _failing_get_db():
+            raise ServiceUnavailableError("DB connection unavailable")
+            yield  # noqa: make it a generator
+
+        app.dependency_overrides[get_db] = _failing_get_db
+        try:
             resp = client.post("/predict", json=req, headers=auth_headers)
-        assert resp.status_code == 503
-        assert resp.json()["error"] == "service_unavailable"
+            assert resp.status_code == 503
+            assert resp.json()["error"] == "service_unavailable"
+        finally:
+            app.dependency_overrides.pop(get_db, None)
 
 
 class TestExceptionHandler:
@@ -438,8 +451,9 @@ class TestPredictFeatureFromDB:
         """customer_id만 전송하여 정상 예측이 동작한다."""
         cid = "C_FEAT_OK"
         _register_customer(client, auth_headers, cid)
-        _register_consent(client, auth_headers, cid, "credit_inquiry")
-        _register_consent(client, auth_headers, cid, "personal_info_collection")
+        from scoring.config import REQUIRED_CONSENT_TYPES_FOR_PREDICT
+        for ct in REQUIRED_CONSENT_TYPES_FOR_PREDICT:
+            _register_consent(client, auth_headers, cid, ct)
 
         resp = client.post("/predict", json={"customer_id": cid}, headers=auth_headers)
         assert resp.status_code == 200
@@ -476,8 +490,9 @@ class TestPredictFeatureFromDB:
         cid = "C_INCOMPLETE"
         # 피처 없이 고객 등록
         client.post("/customers", json={"customer_id": cid}, headers=auth_headers)
-        _register_consent(client, auth_headers, cid, "credit_inquiry")
-        _register_consent(client, auth_headers, cid, "personal_info_collection")
+        from scoring.config import REQUIRED_CONSENT_TYPES_FOR_PREDICT
+        for ct in REQUIRED_CONSENT_TYPES_FOR_PREDICT:
+            _register_consent(client, auth_headers, cid, ct)
 
         resp = client.post("/predict", json={"customer_id": cid}, headers=auth_headers)
         assert resp.status_code == 422
